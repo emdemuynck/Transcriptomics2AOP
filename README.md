@@ -72,11 +72,7 @@ cosine similarity score (CSS), ranging from -1 to +1.
 The score is invariant to the overall scale of a profile: a high value indicates a
 shared pattern of relative change, not responses of comparable amplitude.
 
-## Licence
-
-TODO: add a LICENSE file before release. Without one, the code is under default
-copyright and cannot legally be reused.
 
 ## Contact
 
-Emmanuel Demuynck — Vrije Universiteit Brussel / Sciensano
+Emmanuel Demuynck - Vrije Universiteit Brussel / Sciensano - emmanuel.demuynck@sciensano.be / emmanuel.demuynck@vub.be / mandemuynck7@gmail.com
