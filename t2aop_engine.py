@@ -12,9 +12,32 @@ from matplotlib.gridspec import GridSpec
 from sklearn.metrics.pairwise import cosine_similarity
 from sklearn.metrics import silhouette_score, silhouette_samples
 
+WHOLE_TRANSCRIPTOME_SET = "Whole transcriptome (all measured genes)"
+
 
 def normalize_gene_symbols(series):
     return series.astype(str).str.upper().str.strip()
+
+
+def build_transcriptome_mapping(
+    deseq_df,
+    gene_col="gene_symbol",
+    set_col="gene_set",
+    set_name=WHOLE_TRANSCRIPTOME_SET,
+):
+    """Create one CSS gene set from every gene present in the DESeq2 input.
+
+    Unlike KE mappings, this deliberately includes unmapped genes. Assay
+    coverage is determined by the uploaded table, not a reference genome.
+    """
+    if gene_col not in deseq_df.columns:
+        raise ValueError(f"Missing gene column: {gene_col}")
+    symbols = normalize_gene_symbols(deseq_df[gene_col])
+    symbols = symbols[~symbols.isin(["", "NAN", "NONE"])].drop_duplicates()
+    return pd.DataFrame({
+        gene_col: symbols.to_numpy(),
+        set_col: set_name,
+    })
 
 
 def validate_deseq(df, gene_col, fc_col, padj_col, sample_col):
@@ -895,14 +918,14 @@ def plot_triangular_similarity_clean(
     # axis, which previously displaced the right-hand sample labels.
     fig = plt.figure(figsize=figsize)
     gs = GridSpec(
-        3, 2, figure=fig,
-        height_ratios=[1.35, 8, 0.42], width_ratios=[8, 2.2],
+        4, 2, figure=fig,
+        height_ratios=[1.35, 8, 1.8, 0.42], width_ratios=[8, 2.2],
         hspace=0.03, wspace=0.02
     )
     ax_top = fig.add_subplot(gs[0, 0])
     ax_heatmap = fig.add_subplot(gs[1, 0], sharex=ax_top)
     ax_labels = fig.add_subplot(gs[1, 1], sharey=ax_heatmap)
-    ax_cbar = fig.add_subplot(gs[2, 0])
+    ax_cbar = fig.add_subplot(gs[3, 0])
 
     dendro = dendrogram(
         Z, ax=ax_top, orientation="top", no_labels=True,
@@ -943,7 +966,7 @@ def plot_triangular_similarity_clean(
         ax_heatmap.text(
             i * 10 + 5, i * 10 + 9.2, label,
             ha="center", va="top", rotation=90,
-            fontsize=fontsize_diag, clip_on=True
+            fontsize=fontsize_diag, clip_on=False, zorder=5
         )
 
     ax_heatmap.axis("off")

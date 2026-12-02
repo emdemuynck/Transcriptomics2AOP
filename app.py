@@ -10,7 +10,8 @@ from t2aop_stats import summarize_deg_totals, summarize_magnitude, summarize_css
 
 from t2aop_engine import (
     validate_deseq, validate_mapping, build_sample_dict,
-    compute_cosine_similarity_by_set,
+    compute_cosine_similarity_by_set, build_transcriptome_mapping,
+    WHOLE_TRANSCRIPTOME_SET,
     circular_barplot_geneset, circular_panel_grid, clean_sample_label,
     flat_barplot_geneset, profile_panel_grid, dual_flat_comparison,
     deg_summary_for_samples, plot_deg_grouped_bars,
@@ -94,18 +95,52 @@ mapping_file = st.sidebar.file_uploader(
     help="At minimum: gene symbol + gene-set/KE/branch identifier."
 )
 
-if not (deseq_file and mapping_file):
+EXAMPLE_DIR = Path(__file__).parent / "examples"
+EXAMPLE_DESEQ = EXAMPLE_DIR / "example_deseq2_results.csv"
+EXAMPLE_MAPPING = EXAMPLE_DIR / "example_gene_set_mapping.csv"
+HAS_EXAMPLES = EXAMPLE_DESEQ.exists() and EXAMPLE_MAPPING.exists()
+
+if HAS_EXAMPLES:
+    st.sidebar.button(
+        "Load example data",
+        help="Loads a small synthetic dataset so the interface can be explored "
+             "without uploading files.",
+        on_click=lambda: st.session_state.update(use_example=True),
+    )
+    if st.session_state.get("use_example") and not (deseq_file or mapping_file):
+        st.sidebar.caption("Example data loaded. Upload your own files to replace it.")
+
+
+@st.cache_data
+def load_example():
+    return pd.read_csv(EXAMPLE_DESEQ), pd.read_csv(EXAMPLE_MAPPING)
+
+
+using_example = bool(st.session_state.get("use_example")) and not (deseq_file or mapping_file)
+
+if not (deseq_file and mapping_file) and not using_example:
     st.info(
-        "Upload a combined DESeq2 table and a Transcriptomics2AOP mapping table to start."
+        "Upload a combined DESeq2 table and a Transcriptomics2AOP mapping table to start, "
+        "or use **Load example data** in the sidebar to explore the interface."
     )
     st.stop()
 
 try:
-    raw_deseq = load_table(deseq_file)
-    raw_mapping = load_table(mapping_file)
+    if using_example:
+        raw_deseq, raw_mapping = load_example()
+    else:
+        raw_deseq = load_table(deseq_file)
+        raw_mapping = load_table(mapping_file)
 except Exception as e:
     st.error(str(e))
     st.stop()
+
+if using_example:
+    st.warning(
+        "Showing a small synthetic dataset provided for demonstration. "
+        "It carries no biological meaning and is not the data analysed in the publication.",
+        icon="⚠️",
+    )
 
 # ================================================================
 # COLUMN MAPPING
@@ -308,6 +343,16 @@ common_genes_only = st.sidebar.checkbox(
     "Use only genes present in all selected samples",
     value=True
 )
+include_transcriptome_css = st.sidebar.checkbox(
+    "Include transcriptome-wide CSS",
+    value=False,
+    help=(
+        "Adds a Whole transcriptome option to Similarity, Subgrouping and Diagnostics. "
+        "It uses every gene in the uploaded DESeq2 table, including genes absent "
+        "from the T2AOP mapping. Actual coverage depends on the transcriptomic assay; "
+        "the common-genes setting above also applies."
+    )
+)
 linkage_method = st.sidebar.selectbox(
     "Hierarchical clustering linkage",
     ["average", "complete", "single", "weighted"],
@@ -351,6 +396,36 @@ if any(k != v for k, v in _label_map.items()):
 sample_dict = build_sample_dict(deseq_sel, "sample")
 
 mapping_sel = mapping[mapping["gene_set"].isin(selected_sets)].copy()
+
+# The transcriptome-wide reference is deliberately built from the DESeq2
+# input, not from the AOP mapping: unmapped genes must remain eligible.
+# Reuse the existing CSS engine so that significance weighting, missing-gene
+# handling and the common-gene restriction are identical in both modes.
+css_mapping = mapping_sel.copy()
+css_set_options = list(selected_sets)
+if include_transcriptome_css:
+    transcriptome_mapping = build_transcriptome_mapping(deseq_sel)
+    css_mapping = pd.concat([css_mapping, transcriptome_mapping], ignore_index=True)
+    if WHOLE_TRANSCRIPTOME_SET not in css_set_options:
+        css_set_options.append(WHOLE_TRANSCRIPTOME_SET)
+
+# All three CSS-based tabs use the very same matrices and gene coverage.
+# Computing them once is particularly important for whole-transcriptome data.
+if len(selected_samples) >= 2:
+    css_matrices, css_diagnostics = compute_cosine_similarity_by_set(
+        sample_dict,
+        css_mapping.rename(columns={"gene_set": "KE_ID"}),
+        set_col="KE_ID",
+        gene_col="gene_symbol",
+        fc_col="log2FoldChange",
+        padj_col="padj",
+        weighted=weighted,
+        common_genes_only=common_genes_only,
+        max_weight=max_weight,
+        return_diagnostics=True,
+    )
+else:
+    css_matrices, css_diagnostics = {}, pd.DataFrame()
 
 # ================================================================
 # NAVIGATION
@@ -882,23 +957,17 @@ with tabs[4]:
 with tabs[5]:
     st.subheader("Weighted cosine similarity and hierarchical clustering")
 
+    if include_transcriptome_css:
+        st.caption(
+            "Whole transcriptome uses all genes in the uploaded DESeq2 results, "
+            "not only AOP-mapped genes. This represents the assayed transcriptome "
+            "(which may be a targeted panel), not necessarily every human gene."
+        )
+
     if len(selected_samples) < 2:
         st.info("Select at least two samples.")
     else:
-        matrices, diagnostics = compute_cosine_similarity_by_set(
-            sample_dict,
-            mapping_sel.rename(columns={"gene_set": "KE_ID"}),
-            set_col="KE_ID",
-            gene_col="gene_symbol",
-            fc_col="log2FoldChange",
-            padj_col="padj",
-            weighted=weighted,
-            common_genes_only=common_genes_only,
-            max_weight=max_weight,
-            return_diagnostics=True
-        )
-
-        available = [x for x in selected_sets if x in matrices]
+        available = [x for x in css_set_options if x in css_matrices]
 
         if not available:
             st.warning("No similarity matrix could be generated with the current settings.")
@@ -908,7 +977,19 @@ with tabs[5]:
                 available,
                 key="similarity_set"
             )
-            sim = matrices[similarity_set]
+            sim = css_matrices[similarity_set]
+
+            set_diagnostics = css_diagnostics.loc[
+                css_diagnostics["gene_set"] == similarity_set
+            ]
+            if not set_diagnostics.empty:
+                st.caption(
+                    f"Genes included in CSS vectors: "
+                    f"{int(set_diagnostics['n_genes_used'].iloc[0]):,}. "
+                    + ("Only genes shared by all selected samples."
+                       if common_genes_only else
+                       "Missing genes in individual samples contribute zero to their vectors.")
+                )
 
             sim_ordered, Z, fig = plot_triangular_similarity_clean(
                 sim,
@@ -975,20 +1056,7 @@ with tabs[6]:
     if len(selected_samples) < 2:
         st.info("Select at least two samples.")
     else:
-        matrices, _ = compute_cosine_similarity_by_set(
-            sample_dict,
-            mapping_sel.rename(columns={"gene_set": "KE_ID"}),
-            set_col="KE_ID",
-            gene_col="gene_symbol",
-            fc_col="log2FoldChange",
-            padj_col="padj",
-            weighted=weighted,
-            common_genes_only=common_genes_only,
-            max_weight=max_weight,
-            return_diagnostics=True
-        )
-
-        available = [x for x in selected_sets if x in matrices]
+        available = [x for x in css_set_options if x in css_matrices]
 
         if available:
             subgroup_set = st.selectbox(
@@ -996,7 +1064,7 @@ with tabs[6]:
                 available,
                 key="subgroup_set"
             )
-            sim = matrices[subgroup_set]
+            sim = css_matrices[subgroup_set]
 
             st.markdown("### Median CSS between chemicals")
             med = median_css_all_pairs(
@@ -1136,22 +1204,10 @@ with tabs[7]:
     st.subheader("Similarity-vector diagnostics")
 
     if len(selected_samples) >= 2:
-        matrices, diagnostics = compute_cosine_similarity_by_set(
-            sample_dict,
-            mapping_sel.rename(columns={"gene_set": "KE_ID"}),
-            set_col="KE_ID",
-            gene_col="gene_symbol",
-            fc_col="log2FoldChange",
-            padj_col="padj",
-            weighted=weighted,
-            common_genes_only=common_genes_only,
-            max_weight=max_weight,
-            return_diagnostics=True
-        )
-        st.dataframe(diagnostics, use_container_width=True)
+        st.dataframe(css_diagnostics, use_container_width=True)
         st.download_button(
             "Download diagnostics",
-            data=diagnostics.to_csv(index=False).encode("utf-8"),
+            data=css_diagnostics.to_csv(index=False).encode("utf-8"),
             file_name="T2AOP_similarity_diagnostics.csv",
             mime="text/csv"
         )
@@ -1159,5 +1215,5 @@ with tabs[7]:
 st.divider()
 st.caption(
     "Core analytical behavior follows the uploaded Transcriptomics2AOP notebook: "
-    "weighted signatures use log2FC × -log10(padj), with a default maximum weight of 10."
+    "weighted signatures use log2FC × -log10(padj), with a default maximum weight of 5."
 )
