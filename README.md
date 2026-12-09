@@ -102,11 +102,8 @@ can be substantially smaller than a whole-transcriptome experiment. The mapping
 file is still required for the Explorer's gene-set visualisation features, but
 it does not restrict transcriptome-wide CSS calculations.
 
-## Licence
-
-TODO: add a LICENSE file before release. Without one, the code is under default
-copyright and cannot legally be reused.
 
 ## Contact
 
 Emmanuel Demuynck — Vrije Universiteit Brussel / Sciensano
+emmanuel.demuynck@vub.be  | mandemuynck7@gmail.com
